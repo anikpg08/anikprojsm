@@ -117,6 +117,20 @@
 
     fps: 30,
     lowPowerFps: 24,
+
+    // Touch / mouse waves: moving the mouse or a finger over the portrait
+    // sends ripples through the characters under it, like a finger in water.
+    // The picture always settles back exactly as it was.
+    ripple: {
+      enabled: true,
+      amplitude: 8,        // how far the characters are pushed (CSS px)
+      wavelength: 26,      // distance between wave crests (CSS px)
+      speed: 210,          // how fast the rings spread out (CSS px per second)
+      life: 1.1,           // how long one ring lasts (seconds)
+      spacing: 16,         // a new ring every N px the pointer travels
+      highlight: 0.5,      // brightness of the wave crests (0 = none)
+      maxRings: 40,        // most rings alive at once
+    },
     // Cinematic opening: characters fly in from every direction and assemble
     // the picture (outer areas first, the face last), while the "camera"
     // slowly pulls back. Times are in seconds except duration (ms).
@@ -1098,6 +1112,8 @@
     renderBase(G);
     state.buildMs = Math.round(performance.now() - t0); // time to generate the picture
     sparkles.length = 0;
+    ripple.list.length = 0;
+    ripple.has = false;
     if (state.intro) {
       // Screen changed mid-opening (rotation, toolbar): continue from the same moment.
       const now = performance.now();
@@ -1996,6 +2012,376 @@
   }
 
   /** Draws one complete frame of the portrait. */
+  /* ------------------------------------------------------------------------
+   * TOUCH / MOUSE WAVES
+   * Each pointer movement drops a ring at that spot. Rings spread outwards
+   * as a short train of waves and die away. Every character cell under a
+   * passing wave is pushed along the ring (in and out), and the crests catch
+   * a little light. Only the cells a wave is passing through are touched,
+   * so the rest of the picture is untouched and it settles back exactly.
+   * ---------------------------------------------------------------------- */
+  const ripple = {
+    list: [],
+    lastX: 0, lastY: 0, lastT: 0, has: false,
+    scratch: null, sctx: null,
+    ox: null, oy: null, cnt: 0,   // per-tile offsets (reused arrays)
+  };
+
+  function rippleEnabled() {
+    return CONFIG.ripple && CONFIG.ripple.enabled && !state.reducedMotion && state.ready && !state.intro;
+  }
+
+  function addRipple(x, y, now, strength) {
+    const max = CONFIG.ripple.maxRings;
+    ripple.list.push({ x, y, t: now, s: strength });
+    if (ripple.list.length > max) ripple.list.splice(0, ripple.list.length - max);
+  }
+
+  /** Pointer position → canvas pixels (handles CSS scaling and the breathing). */
+  function pointerToCanvas(e) {
+    const r = els.canvas.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    const x = ((e.clientX - r.left) / r.width) * els.canvas.width;
+    const y = ((e.clientY - r.top) / r.height) * els.canvas.height;
+    if (x < 0 || y < 0 || x > els.canvas.width || y > els.canvas.height) return null;
+    return { x, y, k: els.canvas.width / r.width }; // k: canvas px per CSS px
+  }
+
+  function onPointerMove(e) {
+    if (!rippleEnabled()) { ripple.has = false; return; }
+    const p = pointerToCanvas(e);
+    if (!p) { ripple.has = false; return; }
+    const now = performance.now();
+    const step = CONFIG.ripple.spacing * p.k;
+    if (!ripple.has) {
+      ripple.has = true;
+      ripple.lastX = p.x; ripple.lastY = p.y; ripple.lastT = now;
+      addRipple(p.x, p.y, now, 0.7);
+      return;
+    }
+    const dx = p.x - ripple.lastX;
+    const dy = p.y - ripple.lastY;
+    const dist = Math.hypot(dx, dy);
+    if (dist < step) return;
+    // Faster strokes make slightly stronger waves.
+    const v = dist / p.k / Math.max(8, now - ripple.lastT); // CSS px per ms
+    const strength = clamp(0.55 + v * 0.35, 0.55, 1.15);
+    // Fill in the path of a fast stroke so the trail has no gaps.
+    const n = Math.min(4, Math.floor(dist / step));
+    for (let i = 1; i <= n; i++) {
+      addRipple(ripple.lastX + (dx * i) / n, ripple.lastY + (dy * i) / n, now - (n - i) * 12, strength);
+    }
+    ripple.lastX = p.x; ripple.lastY = p.y; ripple.lastT = now;
+  }
+
+  function onPointerDown(e) {
+    if (!rippleEnabled()) return;
+    const p = pointerToCanvas(e);
+    if (!p) return;
+    const now = performance.now();
+    addRipple(p.x, p.y, now, 1.25); // a tap makes one stronger splash
+    ripple.has = true;
+    ripple.lastX = p.x; ripple.lastY = p.y; ripple.lastT = now;
+  }
+
+  function onPointerEnd(e) {
+    if (e.pointerType !== 'mouse') ripple.has = false; // next touch starts fresh
+  }
+
+  function initRipples() {
+    const opts = { passive: true };
+    window.addEventListener('pointermove', onPointerMove, opts);
+    window.addEventListener('pointerdown', onPointerDown, opts);
+    window.addEventListener('pointerup', onPointerEnd, opts);
+    window.addEventListener('pointercancel', onPointerEnd, opts);
+    document.addEventListener('mouseleave', () => { ripple.has = false; });
+  }
+
+  /* Smooth version on the graphics card (WebGL): every pixel is bent by the
+   * waves, like looking through water, and the crests catch the light. Only
+   * the area the waves cover is processed. Pixels outside the waves are
+   * copied exactly, so the picture is untouched there. */
+  const MAX_RINGS_GL = 48;
+  const rippleGL = {
+    tried: false, ok: false, gl: null, canvas: null, prog: null, tex: null, loc: null,
+    region: null, rctx: null, data: new Float32Array(MAX_RINGS_GL * 4),
+  };
+
+  function initRippleGL() {
+    rippleGL.tried = true;
+    try {
+      const c = document.createElement('canvas');
+      const gl = c.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: false, preserveDrawingBuffer: true });
+      if (!gl) return;
+      const vs = `attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }`;
+      const fs = `
+        precision highp float;
+        uniform sampler2D tex;
+        uniform vec2 size;      // region size (px)
+        uniform vec2 offset;    // region position on the canvas (px)
+        uniform vec4 rings[${MAX_RINGS_GL}]; // x, y, radius, strength (px)
+        uniform int count;
+        uniform float lam;      // wavelength (px)
+        uniform float light;    // crest brightness
+        uniform float ampRef;   // full strength (px)
+        const float TAU = 6.2831853;
+        void main() {
+          vec2 q = vec2(gl_FragCoord.x, size.y - gl_FragCoord.y) + offset;
+          vec2 push = vec2(0.0);
+          float h = 0.0;
+          for (int i = 0; i < ${MAX_RINGS_GL}; i++) {
+            if (i >= count) break;
+            vec4 r = rings[i];
+            vec2 d = q - r.xy;
+            float dist = max(length(d), 0.001);
+            float u = (dist - r.z) / lam;
+            if (u < -2.6 || u > 1.1) continue;
+            float e = exp(-(u + 0.75) * (u + 0.75) * 0.9);
+            push += (d / dist) * (r.w * e * sin(u * TAU));
+            h += e * cos(u * TAU) * (r.w / ampRef);
+          }
+          float m = length(push);                     // overlapping rings never tear the picture
+          if (m > 1.4 * ampRef) push *= 1.4 * ampRef / m;
+          vec2 src = q - push - offset;
+          vec4 c = texture2D(tex, src / size);
+          float lift = light * clamp(h, 0.0, 1.5);
+          float shade = 1.0 + 0.25 * clamp(h, -1.0, 0.0);
+          c.rgb = min(c.rgb * shade + vec3(lift) * c.a, vec3(c.a));
+          gl_FragColor = c;
+        }`;
+      const mk = (type, src) => {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+        return sh;
+      };
+      const prog = gl.createProgram();
+      gl.attachShader(prog, mk(gl.VERTEX_SHADER, vs));
+      gl.attachShader(prog, mk(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+      gl.useProgram(prog);
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      const ap = gl.getAttribLocation(prog, 'p');
+      gl.enableVertexAttribArray(ap);
+      gl.vertexAttribPointer(ap, 2, gl.FLOAT, false, 0, 0);
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      const loc = {};
+      ['tex', 'size', 'offset', 'rings', 'count', 'lam', 'light', 'ampRef'].forEach((n) => { loc[n] = gl.getUniformLocation(prog, n); });
+      gl.uniform1i(loc.tex, 0);
+      c.addEventListener('webglcontextlost', (e) => { e.preventDefault(); rippleGL.ok = false; });
+      Object.assign(rippleGL, { ok: true, gl, canvas: c, prog, tex, loc });
+      rippleGL.region = makeCanvas(1, 1);
+      rippleGL.rctx = rippleGL.region.getContext('2d');
+    } catch (err) {
+      rippleGL.ok = false;
+    }
+  }
+
+  /** Returns true if the GPU drew the waves. */
+  function drawRipplesGL(ctx, live, box, lam, A) {
+    if (!rippleGL.tried) initRippleGL();
+    if (!rippleGL.ok) return false;
+    const { gl, canvas: gc, loc } = rippleGL;
+    const [x0, y0, x1, y1] = box;
+    const w = x1 - x0;
+    const h = y1 - y0;
+    // Copy the wave area out of the portrait and upload it.
+    const rc = rippleGL.region;
+    if (rc.width !== w || rc.height !== h) { rc.width = w; rc.height = h; }
+    const rctx = rippleGL.rctx;
+    rctx.clearRect(0, 0, w, h);
+    rctx.drawImage(els.canvas, x0, y0, w, h, 0, 0, w, h);
+    if (gc.width !== w || gc.height !== h) { gc.width = w; gc.height = h; }
+    gl.viewport(0, 0, w, h);
+    gl.bindTexture(gl.TEXTURE_2D, rippleGL.tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, rc);
+    const n = Math.min(MAX_RINGS_GL, live.length);
+    const data = rippleGL.data;
+    data.fill(0);
+    const from = live.length - n; // the newest rings matter most
+    for (let i = 0; i < n; i++) {
+      const r = live[from + i];
+      data[i * 4] = r.x; data[i * 4 + 1] = r.y; data[i * 4 + 2] = r.rad; data[i * 4 + 3] = r.amp;
+    }
+    gl.uniform4fv(loc.rings, data);
+    gl.uniform1i(loc.count, n);
+    gl.uniform2f(loc.size, w, h);
+    gl.uniform2f(loc.offset, x0, y0);
+    gl.uniform1f(loc.lam, lam);
+    gl.uniform1f(loc.light, CONFIG.ripple.highlight);
+    gl.uniform1f(loc.ampRef, A);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (gl.isContextLost()) { rippleGL.ok = false; return false; }
+    // Put the rippled area back into the portrait.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(x0, y0, w, h);
+    ctx.drawImage(gc, x0, y0);
+    return true;
+  }
+
+  function drawRipples(ctx, G, now) {
+    const S = CONFIG.ripple;
+    const lifeMs = S.life * 1000;
+    let list = ripple.list;
+    if (!list.length) return;
+    if (now - list[0].t >= lifeMs) {
+      ripple.list = list = list.filter((r) => now - r.t < lifeMs);
+      if (!list.length) return;
+    }
+    const canvas = els.canvas;
+    const cw = canvas.width;
+    const chh = canvas.height;
+    const d = G.dpr;
+    const lam = S.wavelength * d;
+    const speed = S.speed * d;
+    const A = S.amplitude * d;
+    const TAU = Math.PI * 2;
+
+    // Rings: radius, strength now, and the band where the waves are.
+    let x0 = cw, y0 = chh, x1 = 0, y1 = 0, area = 0;
+    const live = [];
+    for (const r of list) {
+      const age = (now - r.t) / 1000;
+      if (age < 0) continue;
+      const life = age / S.life;
+      const amp = A * r.s * Math.pow(1 - life, 1.6) * (0.35 + 0.65 * Math.min(1, age / 0.08));
+      if (amp < 0.25) continue;
+      const rad = speed * age;
+      const inner = Math.max(0, rad - 2.6 * lam);
+      const outer = rad + 1.1 * lam;
+      live.push({ x: r.x, y: r.y, rad, inner, outer, amp, life });
+      x0 = Math.min(x0, r.x - outer); y0 = Math.min(y0, r.y - outer);
+      x1 = Math.max(x1, r.x + outer); y1 = Math.max(y1, r.y + outer);
+      area += Math.PI * (outer * outer - inner * inner);
+    }
+    if (!live.length) return;
+    x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0));
+    x1 = Math.min(cw, Math.ceil(x1)); y1 = Math.min(chh, Math.ceil(y1));
+    if (x1 <= x0 || y1 <= y0) return;
+    if (drawRipplesGL(ctx, live, [x0, y0, x1, y1], lam, A)) { ripple.mode = 'gpu'; return; }
+    ripple.mode = 'tiles';
+
+    // Tiles follow the character grid, so whole characters move. On big
+    // waves, tiles of 2×2 (or more) characters keep it smooth.
+    const cW = G.cellW * d;
+    const cH = G.cellH * d;
+    const budget = LOW_POWER ? 2500 : 5000;
+    const est = Math.min(area, (x1 - x0) * (y1 - y0)) / (cW * cH);
+    const kq = Math.max(1, Math.ceil(Math.sqrt(est / budget)));
+    const tW = cW * kq;
+    const tH = cH * kq;
+    const c0 = Math.floor(x0 / tW), c1 = Math.ceil(x1 / tW);
+    const r0 = Math.floor(y0 / tH), r1 = Math.ceil(y1 / tH);
+    const nc = c1 - c0, nr = r1 - r0, nt = nc * nr;
+    if (!ripple.ox || ripple.ox.length < nt) {
+      ripple.ox = new Float32Array(nt * 1.5 | 0);
+      ripple.oy = new Float32Array(nt * 1.5 | 0);
+    }
+    const OX = ripple.ox, OY = ripple.oy;
+    OX.fill(0, 0, nt); OY.fill(0, 0, nt);
+
+    // Add up every ring's push for the tiles in its band.
+    for (const w of live) {
+      const ca = Math.max(c0, Math.floor((w.x - w.outer) / tW));
+      const cb = Math.min(c1 - 1, Math.floor((w.x + w.outer) / tW));
+      const ra = Math.max(r0, Math.floor((w.y - w.outer) / tH));
+      const rb = Math.min(r1 - 1, Math.floor((w.y + w.outer) / tH));
+      const in2 = w.inner * w.inner, out2 = w.outer * w.outer;
+      for (let rr = ra; rr <= rb; rr++) {
+        const py = (rr + 0.5) * tH - w.y;
+        const py2 = py * py;
+        if (py2 > out2) continue;
+        const base = (rr - r0) * nc - c0;
+        for (let cc = ca; cc <= cb; cc++) {
+          const px = (cc + 0.5) * tW - w.x;
+          const q = px * px + py2;
+          if (q > out2 || q < in2) continue;
+          const dist = Math.sqrt(q) || 1;
+          const u = (dist - w.rad) / lam;              // waves sit just behind the front
+          const env = Math.exp(-(u + 0.75) * (u + 0.75) * 0.9);
+          const push = (w.amp * env * Math.sin(u * TAU)) / dist;
+          OX[base + cc] += px * push;
+          OY[base + cc] += py * push;
+        }
+      }
+    }
+
+    // Copy the area, then move the cells a wave is passing through.
+    if (!ripple.scratch || ripple.scratch.width !== cw || ripple.scratch.height !== chh) {
+      ripple.scratch = makeCanvas(cw, chh);
+      ripple.sctx = ripple.scratch.getContext('2d');
+    }
+    const sc = ripple.sctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    sc.clearRect(x0, y0, x1 - x0, y1 - y0);
+    sc.drawImage(canvas, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
+
+    const moved = [];
+    ctx.beginPath();
+    for (let rr = r0; rr < r1; rr++) {
+      const sy = Math.round(rr * tH);
+      const sh = Math.round((rr + 1) * tH) - sy;
+      for (let cc = c0; cc < c1; cc++) {
+        const i = (rr - r0) * nc + (cc - c0);
+        const ox = Math.round(OX[i]);
+        const oy = Math.round(OY[i]);
+        if (!ox && !oy) continue;
+        const sx = Math.round(cc * tW);
+        const sw = Math.round((cc + 1) * tW) - sx;
+        ctx.rect(sx, sy, sw, sh);
+        moved.push(sx, sy, sw, sh, ox, oy);
+      }
+    }
+    if (moved.length) {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fill();                                   // lift the moving cells out…
+      ctx.globalCompositeOperation = 'source-over';
+      for (let j = 0; j < moved.length; j += 6) {   // …and put them down shifted
+        const sx = moved[j], sy = moved[j + 1], sw = moved[j + 2], sh = moved[j + 3];
+        ctx.drawImage(ripple.scratch, sx, sy, sw, sh, sx + moved[j + 4], sy + moved[j + 5], sw, sh);
+      }
+    }
+
+    // Light on the crests (only on the characters, black stays black).
+    if (S.highlight > 0) {
+      ctx.globalCompositeOperation = 'source-atop';
+      for (const w of live) {
+        const r1g = w.outer;
+        const r0g = w.inner;
+        const g = ctx.createRadialGradient(w.x, w.y, r0g, w.x, w.y, r1g);
+        const steps = 14;
+        for (let k = 0; k <= steps; k++) {
+          const f = k / steps;
+          const dist = r0g + f * (r1g - r0g);
+          const u = (dist - w.rad) / lam;
+          const env = Math.exp(-(u + 0.75) * (u + 0.75) * 0.9);
+          const crest = Math.max(0, Math.cos(u * TAU - Math.PI / 2 + 0.6)); // just ahead of the push
+          const a = S.highlight * env * crest * Math.min(1, w.amp / (A * 0.9));
+          g.addColorStop(f, `rgba(255,250,238,${a.toFixed(3)})`);
+        }
+        ctx.fillStyle = g;
+        ctx.fillRect(w.x - r1g, w.y - r1g, r1g * 2, r1g * 2);
+      }
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    ripple.lastTiles = moved.length / 6;
+  }
+
   function drawPortrait(now) {
     const G = state.grid;
     const ctx = state.ctx;
@@ -2020,6 +2406,7 @@
     drawEffects(now);
     prepText(ctx, G);
     updateAndDrawGlints(ctx, G, now, dt);
+    drawRipples(ctx, G, now);
     if (DEBUG) {
       prepText(ctx, G);
       drawDebug(ctx, G);
@@ -2106,7 +2493,7 @@
     requestAnimationFrame(loop);
     // Run at full speed only while the intro or a blink is happening,
     // otherwise cap the frame rate to save battery.
-    const busy = !!state.intro || blink.active || (blink.next && blink.next - now < 30);
+    const busy = !!state.intro || blink.active || (blink.next && blink.next - now < 30) || ripple.list.length > 0;
     if (!busy && now - state.lastFrame < 1000 / state.fps - 1) return;
     state.lastFrame = now;
 
@@ -2625,6 +3012,7 @@
     })();
 
     particles.init();
+    initRipples();
     document.body.classList.add('is-ready');
     requestAnimationFrame(loop);
 
@@ -2709,6 +3097,7 @@
     blink() { if (!blink.active) blink.next = performance.now(); },
     setBlinkClosure(v) { state.forcedClosure = v === null ? null : clamp(Number(v), 0, 1); },
     get state() { return state; },
+    get ripples() { return { rings: ripple.list.length, mode: ripple.mode || '', tiles: ripple.lastTiles || 0 }; },
     config: CONFIG,
   };
 

@@ -23,6 +23,7 @@ The **noir edition** of the animated ASCII portrait, styled like a modern ASCII-
 - **Tiny characters, clear face.** Each character is only about 3 px wide (a little bigger than two dots), so there are tens of thousands of them on a computer screen. Each one is drawn in that spot's original colour and chosen by brightness, so the face is clearly recognisable on phones and large screens alike. It is never reshaped or retouched (see [How the face is protected](#how-the-face-is-protected)).
 - **Bright, true colours.** A wash of each cell's own colour sits under the characters, and the characters are slightly brightened (same hue), so the portrait looks bright and close to the photo rather than dark.
 - **Natural eye blinking.** Blinks happen at irregular intervals (about 2–7 seconds apart), sometimes as a double blink. Each blink lasts roughly 0.25 seconds. Only the cells over the eyes change: the upper lid comes down, the lower lid rises slightly, then both open again.
+- **Touch and mouse waves.** Move the mouse, or slide a finger, over the portrait and water-like ripples spread out from that spot through the characters, with a soft light on the wave crests. A tap or click makes a single ring. Faster strokes make slightly stronger waves. The waves fade within about a second and the picture settles back exactly as it was. They use the graphics card (WebGL) for smooth, per-pixel waves; on the rare browser without WebGL, a simpler version moves whole characters instead. Waves start once the opening has finished, and are switched off if the device asks for reduced motion.
 - **Drone light-show opening (about 9 seconds, 4 stages).**
   - **1 – Convergence.** Thousands of glowing LED drones enter from every direction (top, bottom, left, right and all four corners), each on its own smooth curved path toward the centre.
   - **2 – Circular cluster.** They pack into one perfectly round, dense cluster at the exact centre of the screen. Its diameter is exactly 50% of the screen width (on very wide, short screens it is capped so it stays fully visible). It glows brightly and holds briefly.
@@ -159,6 +160,9 @@ How the photo fills the screen is set by `fit` in `CONFIG`:
 | `lightshow.ledColor`, `clusterColor`, `glow` | Drone light colour in flight, colour of the circle (RGB), and strength of the glow |
 | `drone.duration`, `tilt`, `bank`, `yaw`, `slide`, `distance` | Length of the flight and the drone's starting angle, roll, side angle, side offset and distance |
 | `drone.rise`, `drone.layers`, `drone.reveal` | Height of the 3D relief, number of relief layers, how long the picture takes to materialise |
+| `ripple.enabled` | `true` = touch/mouse waves on, `false` = off |
+| `ripple.amplitude`, `wavelength`, `speed`, `life` | How far the characters are pushed, distance between crests, how fast the rings spread (all CSS px) and how long one ring lasts (seconds) |
+| `ripple.spacing`, `highlight`, `maxRings` | A new ring every N px of movement, brightness of the crests (`0` = none), most rings at once |
 | `intro.speed` | Speed of the cinematic opening: `1` ≈ 1 second, `1.5` faster, `0.7` slower |
 | `intro.duration`, `firstArrival`, `assemble`, `travel`, `zoom`, `flyers` | Fine-tuning of the opening |
 | `shimmer`, `sparkle`, `glints`, `particles` | Light sweep, character sparkle, background twinkles, floating specks |
@@ -225,6 +229,7 @@ In those cases a cinematic **"Tap to begin"** screen appears (a glowing play but
 2. Resize the window from very wide to very narrow. The picture should always fill the window, keep the face in view, keep its proportions, and never cause sideways scrolling.
 3. Reload and watch the cinematic opening, then wait about 20 seconds. You should see irregular blinks; press **B** to blink on demand.
 4. Check the music control: play/pause, mute and the volume slider. For a first-visit test, open a private window, where autoplay is usually blocked. You should see the hint, and a click anywhere starts the music.
+5. Move the mouse over the portrait and click on it: ripples should spread from the pointer and fade within about a second.
 
 **Phone and tablet layouts on a computer**
 - In Chrome or Edge, press `F12`, then `Ctrl + Shift + M` (`Cmd + Shift + M` on Mac). Pick devices such as iPhone 12/13/14, Pixel 7 or iPad, and use the rotate button to try landscape.
@@ -233,12 +238,14 @@ In those cases a cinematic **"Tap to begin"** screen appears (a glowing play but
 1. After publishing, open your GitHub Pages address on each device.
 2. Try both portrait and landscape.
 3. Tap anywhere to start the music if it did not start, then try pause and mute.
-4. To test before publishing, run the local server on your computer and open `http://YOUR-COMPUTER-IP:8000` on a phone connected to the same Wi-Fi. If the phone cannot reach it, allow Python through your computer's firewall.
+4. Slide a finger across the portrait: waves should follow your finger, and the page should not scroll or zoom.
+5. To test before publishing, run the local server on your computer and open `http://YOUR-COMPUTER-IP:8000` on a phone connected to the same Wi-Fi. If the phone cannot reach it, allow Python through your computer's firewall.
 
 **Checklist**
 - [ ] The face looks like the photo, with no distortion, and the photo's background fills the screen.
 - [ ] The colours match the photo.
 - [ ] Blinks look natural and irregular.
+- [ ] Mouse and finger movements make waves that settle back to the exact picture.
 - [ ] There is no horizontal scrolling.
 - [ ] The music loops, and pause, resume and mute work.
 - [ ] The autoplay hint appears when the browser blocks sound.
@@ -259,6 +266,11 @@ Everything in a **public** GitHub repository, including `portrait.jpg`, `portrai
 | The blink appears beside the eyes | Run `?calibrate` again and paste the new `eyes` settings. |
 
 ## Changelog
+
+**Noir edition 1.7**
+- New **touch and mouse waves**: moving the mouse or a finger over the portrait sends water-like ripples through the characters under it, with light on the crests. A tap makes one ring. Drawn on the graphics card (WebGL), with a simpler fallback.
+- Finger moves on the portrait no longer scroll or zoom the page (so the waves follow the finger).
+- New `ripple` settings in `CONFIG`.
 
 **Noir edition 1.6**
 - The drone light show is rebuilt in 4 stages: drones enter from every side and corner → one dense glowing circle at the centre, exactly 50% of the screen width → each drone flies out to its exact spot and the portrait is built only by these landings → the finished portrait glows and holds.

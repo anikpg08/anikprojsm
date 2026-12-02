@@ -6,7 +6,7 @@
  * Strategy: network first (so GitHub updates show up straight away), with a
  * cached copy as a fallback when offline. Audio range requests pass through.
  */
-const CACHE = 'ascii-noir-portrait-v3';
+const CACHE = 'ascii-noir-portrait-v4';
 
 self.addEventListener('install', () => self.skipWaiting());
 

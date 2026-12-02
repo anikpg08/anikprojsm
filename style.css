@@ -146,6 +146,7 @@ body.is-ready { opacity: 1; }
    ========================================================================== */
 .stage {
   position: relative;
+  touch-action: none;                /* finger moves make waves instead of scrolling/zooming the page */
   z-index: 1;
   display: grid;
   place-items: center;
