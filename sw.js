@@ -6,7 +6,7 @@
  * Strategy: network first (so GitHub updates show up straight away), with a
  * cached copy as a fallback when offline. Audio range requests pass through.
  */
-const CACHE = 'ascii-noir-portrait-v1';
+const CACHE = 'ascii-noir-portrait-v3';
 
 self.addEventListener('install', () => self.skipWaiting());
 
@@ -24,7 +24,10 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET' || url.origin !== self.location.origin || req.headers.has('range')) return;
 
   event.respondWith(
-    fetch(req)
+    // 'no-cache' = always ask GitHub whether the file changed, so a new
+    // upload shows up on the next visit instead of after the browser's
+    // 10-minute cache expires.
+    fetch(req, { cache: 'no-cache' })
       .then((res) => {
         if (res.ok && res.status === 200) {
           const copy = res.clone();
