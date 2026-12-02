@@ -121,9 +121,11 @@
     // the picture (outer areas first, the face last), while the "camera"
     // slowly pulls back. Times are in seconds except duration (ms).
     intro: {
-      // 'drone' = 3D drone flight over the picture (default)
-      // 'flyin' = characters fly in from all sides (the previous opening)
-      style: 'drone',
+      // 'lightshow' = drone light show: glowing drones form a ring, which
+      //               opens like a portal to reveal the portrait (default)
+      // 'drone'     = 3D drone-camera flight over the picture
+      // 'flyin'     = characters fly in from all sides
+      style: 'lightshow',
       speed: 1,            // overall speed: 1 = normal, 1.5 = faster, 0.7 = slower
       duration: 1000,      // total length of the opening (ms)
       firstArrival: 0.08,  // when the first characters land
@@ -138,6 +140,20 @@
     // down and levels out into the normal front view. During the flight the
     // picture becomes a 3D relief (brighter parts rise), which flattens back
     // exactly into the final image as the camera lands.
+    // Drone light show (used when intro.style is 'lightshow'). Times in seconds;
+    // all of them are divided by intro.speed.
+    lightshow: {
+      drones: 360,         // number of drones (fewer on small / low-power screens)
+      enter: 3.4,          // time for all drones to fly in and complete the ring
+      hold: 1.8,           // the finished ring glows and holds steady
+      reveal: 1.4,         // the ring opens like a portal and the portrait appears
+      radius: 0.41,        // ring radius, × the smaller screen side (always fully visible)
+      ledSize: 1,          // size of each drone's light (1 = normal, 1.5 = bigger)
+      spin: 0.75,          // extra turns along the circular approach paths (0 = direct)
+      rotate: 0.12,        // slow rotation of the whole formation (radians per second)
+      ledColor: [205, 232, 255],  // drone LEDs while flying (cool white)
+      ringColor: [255, 214, 150], // the completed ring glows warm gold
+    },
     drone: {
       duration: 2400,      // length of the flight (ms); divided by intro.speed
       tilt: 58,            // starting camera tilt in degrees (how flat the view across the picture is)
@@ -1327,6 +1343,7 @@
   const easeInOutCubic = (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
 
   function setupIntro(G, now) {
+    if (CONFIG.intro.style === 'lightshow') { setupLightshow(G, now); return; }
     if (CONFIG.intro.style === 'drone') { setupDrone(G, now); return; }
     const cfg = CONFIG.intro;
     const n = G.n;
@@ -1402,6 +1419,232 @@
     state.intro = I;
     document.body.classList.remove('intro-done');
     document.body.classList.add('intro-playing');
+  }
+
+  /* ------------------------------------------------------------------------
+   * DRONE LIGHT SHOW OPENING
+   * 1. A dark night sky.  2. Hundreds of glowing drones enter from every
+   * side and from the distant background.  3. They fly coordinated curved,
+   * circular paths (all turning the same way) to their own slot on a ring;
+   * the ring is built progressively, slot after slot, by actual movement.
+   * 4. The finished ring glows and holds steady.  5. It opens like a portal:
+   * the ring expands and the portrait is revealed inside it.
+   * ---------------------------------------------------------------------- */
+  function glowSprite(size, inner, outer) {
+    const c = makeCanvas(size, size);
+    const g = c.getContext('2d');
+    const r = size / 2;
+    const gr = g.createRadialGradient(r, r, 0, r, r, r);
+    gr.addColorStop(0, inner);
+    gr.addColorStop(0.25, outer);
+    gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, size, size);
+    return c;
+  }
+
+  function setupLightshow(G, now) {
+    const S = CONFIG.lightshow;
+    const sp = Math.max(0.1, CONFIG.intro.speed || 1);
+    document.querySelectorAll('.lightshow').forEach((el) => el.remove());
+
+    // Full-screen sky canvas above the (still hidden) portrait.
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(4.5e6 / (W * H)));
+    const sky = makeCanvas(Math.round(W * dpr), Math.round(H * dpr));
+    sky.className = 'lightshow';
+    sky.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(sky);
+    const trail = makeCanvas(sky.width, sky.height);
+
+    // Faint stars for the night sky (drawn once).
+    const stars = makeCanvas(sky.width, sky.height);
+    const sg = stars.getContext('2d');
+    const starCount = Math.round((W * H) / 9000);
+    for (let k = 0; k < starCount; k++) {
+      sg.fillStyle = `rgba(200,215,255,${rand(0.08, 0.4).toFixed(2)})`;
+      const sz = rand(0.6, 1.5) * dpr;
+      sg.fillRect(Math.random() * sky.width, Math.random() * sky.height, sz, sz);
+    }
+
+    // The ring: centred, always fully visible (inside the letterbox bars).
+    const bar = Math.min(110, Math.max(26, H * 0.09));
+    const R = S.radius * Math.min(W, H - 2 * bar);
+    const cx = W / 2;
+    const cy = H / 2;
+    const smallScreen = W * H < 500000;
+    const N = Math.round(LOW_POWER || smallScreen ? S.drones * 0.6 : S.drones);
+    const reach = Math.hypot(W, H) * 0.62;
+
+    const enter = S.enter / sp;
+    const drones = [];
+    for (let i = 0; i < N; i++) {
+      const slot = (i / N) * Math.PI * 2 - Math.PI / 2;  // slots go round the ring from the top
+      // Arrival order follows the ring, so the circle visibly closes up.
+      const arrive = enter * (0.45 + 0.53 * (i / N) + rand(-0.03, 0.03));
+      const fly = rand(1.3, 2.1) / sp;
+      const fromBackground = Math.random() < 0.3;
+      const a0 = Math.random() * Math.PI * 2;
+      const d = {
+        slot,
+        arrive,
+        t0: Math.max(0.25 / sp + Math.random() * 0.4 / sp, arrive - fly),
+        r0: fromBackground ? R * rand(0.05, 0.5) : reach * rand(1.0, 1.25), // background drones start near the centre, far away
+        a0,
+        z0: fromBackground ? rand(4, 7) : rand(1.1, 1.6),                  // depth: far = small and dim
+        twinkle: rand(0, Math.PI * 2),
+        size: rand(0.85, 1.15),
+      };
+      // Coordinated circular approach: everyone turns the same way.
+      let delta = (slot - a0) % (Math.PI * 2);
+      if (delta < 0) delta += Math.PI * 2;
+      d.turn = delta + S.spin * Math.PI * 2 * rand(0.8, 1.2);
+      drones.push(d);
+    }
+
+    const I = {
+      style: 'lightshow', lightshow: true, start: now, setupAt: now,
+      enter, hold: S.hold / sp, reveal: S.reveal / sp,
+      sky, sctx: sky.getContext('2d'), trail, tctx: trail.getContext('2d'), stars,
+      dpr, W, H, cx, cy, R, drones,
+      core: glowSprite(24, 'rgba(255,255,255,1)', 'rgba(255,255,255,0.55)'),
+      halo: glowSprite(96, 'rgba(255,255,255,0.35)', 'rgba(255,255,255,0.12)'),
+    };
+    I.dur = I.enter + I.hold + I.reveal;
+    els.canvas.style.visibility = 'hidden'; // the portrait appears inside the ring at the end
+    state.intro = I;
+    document.body.classList.remove('intro-done');
+    document.body.classList.add('intro-playing');
+  }
+
+  function drawLightshow(ctx, G, now) {
+    const I = state.intro;
+    if (!I.started) { I.started = true; I.start = now; I.setupLag = now - I.setupAt; }
+    if (I.last && now - I.last > 1000) I.start += now - I.last - 33; // tab was hidden
+    I.last = now;
+    I.frames = (I.frames || 0) + 1;
+    const t = (now - I.start) / 1000;
+    const S = CONFIG.lightshow;
+    const d = I.dpr;
+    const g = I.sctx;
+    const tg = I.tctx;
+
+    // Formation rotates slowly and in sync (targets move with it).
+    const rot = S.rotate * t;
+    // Portal phase: the ring expands after the hold.
+    const tr = clamp((t - I.enter - I.hold) / I.reveal, 0, 1);
+    const open = tr * tr * (3 - 2 * tr);
+    const ringR = I.R * (1 + open * (Math.hypot(I.W, I.H) / I.R));
+    // Glow of the completed ring.
+    const done = clamp((t - I.enter) / 0.5, 0, 1);
+    const pulse = done * (0.75 + 0.25 * Math.sin((t - I.enter) * 3.2));
+
+    // Light trails fade a little every frame.
+    tg.globalCompositeOperation = 'destination-out';
+    tg.fillStyle = 'rgba(0,0,0,0.2)'; // longer, smoother light trails
+    tg.fillRect(0, 0, I.trail.width, I.trail.height);
+    tg.globalCompositeOperation = 'lighter';
+
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalCompositeOperation = 'source-over';
+    g.globalAlpha = 1;
+    g.clearRect(0, 0, I.sky.width, I.sky.height);
+    g.globalAlpha = 1 - open;
+    g.drawImage(I.stars, 0, 0);
+    g.globalAlpha = 1;
+
+    const led = S.ledColor;
+    const warm = S.ringColor;
+    const core = I.core;
+    const halo = I.halo;
+    g.globalCompositeOperation = 'lighter';
+
+    for (const dr of I.drones) {
+      if (t < dr.t0) continue;
+      const p = clamp((t - dr.t0) / (dr.arrive - dr.t0), 0, 1);
+      const e = 1 - Math.pow(1 - p, 3);              // smooth deceleration into the slot
+      const target = dr.slot + rot;
+      const ang = target - dr.turn * (1 - e);          // curved, circular approach
+      const r = (p < 1 ? lerp(dr.r0, I.R, e) : I.R) * (ringR / I.R);
+      const z = lerp(dr.z0, 1, e);                     // depth: far away → in the formation
+      const x = (I.cx + Math.cos(ang) * r) * d;
+      const y = (I.cy + Math.sin(ang) * r) * d;
+      const fadeIn = clamp((t - dr.t0) / 0.35, 0, 1);
+      const settled = p >= 1 ? 1 : 0;
+      const tw = 0.85 + 0.15 * Math.sin(t * 9 + dr.twinkle);
+      const bright = fadeIn * tw * (1 / Math.sqrt(z)) * (1 - open * 0.9);
+      // LED colour: cool white in flight, warm gold once the ring is complete.
+      const m = settled * done;
+      const cr = lerp(led[0], warm[0], m), cg = lerp(led[1], warm[1], m), cb = lerp(led[2], warm[2], m);
+
+      const L = S.ledSize;
+      const coreSize = (5.2 * L * dr.size / z) * d;
+      const haloSize = (30 * L * dr.size / z) * d * (1 + 0.5 * pulse * settled);
+      g.globalAlpha = clamp(bright * (0.75 + 0.35 * pulse * settled), 0, 1);
+      g.drawImage(halo, x - haloSize / 2, y - haloSize / 2, haloSize, haloSize);
+      g.globalAlpha = clamp(bright, 0, 1);
+      g.drawImage(core, x - coreSize / 2, y - coreSize / 2, coreSize, coreSize);
+      // Coloured LED tint on top of the white core.
+      g.fillStyle = `rgba(${cr | 0},${cg | 0},${cb | 0},${(0.55 * bright).toFixed(3)})`;
+      g.beginPath();
+      g.arc(x, y, Math.max(0.8 * d, coreSize * 0.3), 0, Math.PI * 2);
+      g.fill();
+      // Light trail while moving.
+      if (p < 1 || open > 0) {
+        tg.globalAlpha = clamp(0.85 * bright, 0, 1);
+        tg.fillStyle = `rgb(${cr | 0},${cg | 0},${cb | 0})`;
+        const ts = Math.max(1.4, 2.4 / z) * d;
+        tg.fillRect(x - ts / 2, y - ts / 2, ts, ts);
+      }
+    }
+    tg.globalAlpha = 1;
+    g.globalAlpha = 1;
+    g.drawImage(I.trail, 0, 0);
+
+    // Soft halo of the completed ring.
+    if (done > 0) {
+      g.lineWidth = 34 * d;
+      g.strokeStyle = `rgba(${warm[0]},${warm[1]},${warm[2]},${(0.09 * pulse * (1 - open)).toFixed(3)})`;
+      g.beginPath();
+      g.arc(I.cx * d, I.cy * d, ringR * d, 0, Math.PI * 2);
+      g.stroke();
+      g.lineWidth = 8 * d;
+      g.strokeStyle = `rgba(${warm[0]},${warm[1]},${warm[2]},${(0.1 * pulse * (1 - open)).toFixed(3)})`;
+      g.stroke();
+    }
+    g.globalCompositeOperation = 'source-over';
+
+    // Portal: the portrait appears inside the expanding ring.
+    if (open > 0) {
+      els.canvas.style.visibility = '';
+      const rect = els.canvas.getBoundingClientRect();
+      const pcx = (I.cx - rect.left) * (G.w / rect.width);
+      const pcy = (I.cy - rect.top) * (G.h / rect.height);
+      const pr = ringR * (G.w / rect.width);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(state.base, 0, 0);
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.setTransform(G.dpr, 0, 0, G.dpr, 0, 0);
+      const feather = Math.max(30, pr * 0.12);
+      const mg = ctx.createRadialGradient(pcx, pcy, Math.max(0, pr - feather), pcx, pcy, pr);
+      mg.addColorStop(0, 'rgba(0,0,0,1)');
+      mg.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = mg;
+      ctx.fillRect(0, 0, G.w, G.h);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    }
+
+    if (t >= I.dur) finishIntro(now);
+  }
+
+  function endLightshow(I) {
+    els.canvas.style.visibility = '';
+    if (I.sky) {
+      I.sky.classList.add('is-leaving');
+      setTimeout(() => I.sky.remove(), 500);
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -1559,6 +1802,7 @@
   function finishIntro(now) {
     const I = state.intro;
     if (I && I.drone) endDrone(I);
+    if (I && I.lightshow) endLightshow(I);
     if (I) state.introStats = { lag: Math.round(I.setupLag || 0), frames: I.frames || 0, fps: Math.round(((I.frames || 0) / Math.max(0.001, (now - I.start) / 1000)) * 10) / 10 };
     state.intro = null;
     state.bloomStart = now;          // soft flash of light when the shot completes
@@ -1568,6 +1812,7 @@
   }
 
   function drawIntro(ctx, G, now) {
+    if (state.intro.style === 'lightshow') { drawLightshow(ctx, G, now); return; }
     if (state.intro.style === 'drone') { drawDrone(G, now); return; }
     const I = state.intro;
     // The clock starts on the first drawn frame and runs in real time, so a

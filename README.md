@@ -1,6 +1,6 @@
 # Noir ASCII Portrait
 
-The **noir edition** of the animated ASCII portrait, styled like a modern ASCII-art reference. The person is cut out of the photo and drawn in crisp, vivid characters (`0 O o = - .`) in tight rows on a **black background**, with only a faint grey ghost of the original scene. The framing is a close-up, so the face is large, bright and detailed. It opens with a **3D drone-view flight** over the portrait. Natural eye blinking, the "Tap to begin" screen and the looping background music are all included.
+The **noir edition** of the animated ASCII portrait, styled like a modern ASCII-art reference. The person is cut out of the photo and drawn in crisp, vivid characters (`0 O o = - .`) in tight rows on a **black background**, with only a faint grey ghost of the original scene. The framing is a close-up, so the face is large, bright and detailed. It opens with a **drone light show**: glowing drones fly in from every direction, build a ring, and the ring opens like a portal to reveal the portrait. Natural eye blinking, the "Tap to begin" screen and the looping background music are all included.
 
 **Face, scarf and dress keep their exact shape from the photo.** Every character sits exactly where that part of the photo is. The style changes only colour intensity, shading contrast and which characters are used, never shapes, proportions or positions. It is built with plain HTML, CSS and JavaScript (no frameworks, libraries, build tools or server code), so you can host it for free on **GitHub Pages**.
 
@@ -23,7 +23,14 @@ The **noir edition** of the animated ASCII portrait, styled like a modern ASCII-
 - **Tiny characters, clear face.** Each character is only about 3 px wide (a little bigger than two dots), so there are tens of thousands of them on a computer screen. Each one is drawn in that spot's original colour and chosen by brightness, so the face is clearly recognisable on phones and large screens alike. It is never reshaped or retouched (see [How the face is protected](#how-the-face-is-protected)).
 - **Bright, true colours.** A wash of each cell's own colour sits under the characters, and the characters are slightly brightened (same hue), so the portrait looks bright and close to the photo rather than dark.
 - **Natural eye blinking.** Blinks happen at irregular intervals (about 2–7 seconds apart), sometimes as a double blink. Each blink lasts roughly 0.25 seconds. Only the cells over the eyes change: the upper lid comes down, the lower lid rises slightly, then both open again.
-- **3D drone-view opening (about 2.4 seconds).**
+- **Drone light-show opening (about 6.5 seconds).**
+  - It starts on a dark night sky with faint stars.
+  - Hundreds of glowing LED drones enter from all directions: left, right, top, bottom, and from the distant background (these start small and dim, then grow as they approach).
+  - The drones fly coordinated curved, circular paths, all turning the same way, leaving soft light trails. Each one flies to its own slot, so the ring is visibly built slot by slot as it closes up around the circle.
+  - The completed, perfectly symmetrical ring turns warm gold, glows and holds steady while it slowly rotates.
+  - The ring then expands like a portal, and the portrait appears inside it.
+  - The ring is always fully visible on any screen.
+- **Alternative opening `drone`: 3D drone-camera flight (about 2.4 seconds).**
   - The camera starts high, far away and banked, looking across the portrait like a drone over a landscape. It sweeps in from the side, descends and levels out into the normal front view.
   - During the flight the picture becomes a 3D relief: the faint background stays at ground level, the scarf and dress rise by brightness, and the face rides on top **as one rigid piece**, so its features never separate.
   - The characters materialise from the outside in, with the face last. The relief flattens back exactly into the final image as the camera lands.
@@ -146,7 +153,10 @@ How the photo fills the screen is set by `fit` in `CONFIG`:
 | `vivid.fabricDetail` | Extra texture for scarf and dress folds (`0` = off; the face is never affected) |
 | `ghost.opacity`, `ghost.chars` | Visibility of the faint background (`0` = pure black) and its characters |
 | `image.mask` | Path of the person mask |
-| `intro.style` | `'drone'` (3D drone flight) or `'flyin'` (characters fly in from all sides) |
+| `intro.style` | `'lightshow'` (drone light show, default), `'drone'` (3D drone-camera flight) or `'flyin'` (characters fly in from all sides) |
+| `lightshow.drones`, `enter`, `hold`, `reveal` | Number of drones, time to build the ring, how long the finished ring holds, length of the portal reveal (seconds) |
+| `lightshow.radius`, `spin`, `rotate`, `ledSize` | Ring size, how much the drones circle on the way in, slow rotation of the ring, size of each drone's light |
+| `lightshow.ledColor`, `ringColor` | Drone light colour in flight and of the completed ring (RGB) |
 | `drone.duration`, `tilt`, `bank`, `yaw`, `slide`, `distance` | Length of the flight and the drone's starting angle, roll, side angle, side offset and distance |
 | `drone.rise`, `drone.layers`, `drone.reveal` | Height of the 3D relief, number of relief layers, how long the picture takes to materialise |
 | `intro.speed` | Speed of the cinematic opening: `1` ≈ 1 second, `1.5` faster, `0.7` slower |
@@ -249,6 +259,11 @@ Everything in a **public** GitHub repository, including `portrait.jpg`, `portrai
 | The blink appears beside the eyes | Run `?calibrate` again and paste the new `eyes` settings. |
 
 ## Changelog
+
+**Noir edition 1.5**
+- New default opening: a **drone light show**. Hundreds of glowing drones fly in from all directions on coordinated circular paths and build a perfect ring progressively. The ring glows, holds, then opens like a portal to reveal the portrait.
+- The 3D drone-camera flight (`'drone'`) and the fly-in (`'flyin'`) remain available through `intro.style`.
+- Files to replace: `script.js`, `style.css`, `README.md`, and `images/portrait-mask.png` (the 1.3 shoulder fix, in case it is not uploaded yet).
 
 **Noir edition 1.4**
 - New **3D drone-view opening**: a perspective camera flight with banking, a side sweep and a gentle landing, and a brightness relief that flattens into the final image. The face stays rigid throughout.

@@ -206,6 +206,20 @@ body.is-ready { opacity: 1; }
 }
 
 /* ==========================================================================
+   Drone light show: full-screen night sky above the portrait
+   ========================================================================== */
+.lightshow {
+  position: fixed;
+  inset: 0;
+  z-index: 3;                      /* above the portrait, under the bars and the music control */
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  transition: opacity 0.45s ease;
+}
+.lightshow.is-leaving { opacity: 0; }
+
+/* ==========================================================================
    3D drone-view opening: relief layers placed in real 3D space
    (script.js moves the camera; the browser's GPU renders the perspective)
    ========================================================================== */
